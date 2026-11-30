@@ -489,6 +489,8 @@ export class ReconcileService implements OnModuleInit, OnModuleDestroy {
         state_version: Number(savedSession.state_version) + 1,
         retry_count: savedSession.retry_count + 1,
       });
+      // This FAILED skips transition(); the pod may already have typed the password.
+      await this.stateMachine.stopHarnessAppAfterFailure(savedSession);
       throw error;
     }
   }

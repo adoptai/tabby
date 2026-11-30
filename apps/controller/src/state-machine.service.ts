@@ -114,7 +114,7 @@ export class StateMachineService {
    * per ~11 min until the portal locks the account). Scale the app to 0 instead;
    * the next `POST /credentials/request` stores the pair and scales it back to 1.
    */
-  private async stopHarnessAppAfterFailure(session: SessionEntity): Promise<void> {
+  async stopHarnessAppAfterFailure(session: SessionEntity): Promise<void> {
     try {
       const app = await this.appRepo.findOne({
         where: { id: session.app_id, tenant_id: session.tenant_id },
