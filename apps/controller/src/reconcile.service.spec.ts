@@ -22,6 +22,7 @@ function buildService(overrides: Record<string, any> = {}) {
     deleteCdpService: jest.fn().mockResolvedValue(undefined),
     deleteWorkerService: jest.fn().mockResolvedValue(undefined),
     deleteNetworkPolicy: jest.fn().mockResolvedValue(undefined),
+    deleteHarnessCredentialSecret: jest.fn().mockResolvedValue(undefined),
     syncEgressAllowlist: jest.fn().mockResolvedValue(undefined),
     listWorkerPods: jest.fn().mockResolvedValue([]),
     podExists: jest.fn().mockResolvedValue(true),
@@ -363,6 +364,39 @@ describe('ReconcileService DISABLE_NETWORK_POLICY', () => {
 
     expect(podManager.createNetworkPolicy).toHaveBeenCalled();
     expect(podManager.syncEgressAllowlist).not.toHaveBeenCalled();
+  });
+
+  it('scales a harness: app down when provisioning fails after the pod started', async () => {
+    delete process.env.DISABLE_NETWORK_POLICY;
+
+    const podManager = {
+      ensureHarnessCredentialSecret: jest.fn().mockResolvedValue(undefined),
+      createWorkerPod: jest.fn().mockResolvedValue('pod-np-3'),
+      createNoVncService: jest.fn().mockResolvedValue(undefined),
+      createWorkerService: jest.fn().mockResolvedValue(undefined),
+      createNetworkPolicy: jest.fn().mockRejectedValue(new Error('k8s blip')),
+      deleteWorkerPod: jest.fn().mockResolvedValue(undefined),
+      deleteNoVncService: jest.fn().mockResolvedValue(undefined),
+      deleteCdpService: jest.fn().mockResolvedValue(undefined),
+      deleteWorkerService: jest.fn().mockResolvedValue(undefined),
+      deleteNetworkPolicy: jest.fn().mockResolvedValue(undefined),
+      resolveStreamingMode: jest.fn().mockReturnValue('vnc'),
+    };
+    const sessionRepo = { update: jest.fn().mockResolvedValue(undefined) };
+    const stateMachine = {
+      evaluateSession: jest.fn(),
+      transition: jest.fn(),
+      stopHarnessAppAfterFailure: jest.fn().mockResolvedValue(undefined),
+    };
+    const service = buildService({ podManager, sessionRepo, stateMachine });
+    const session = makeSession();
+
+    await expect(
+      (service as any).provisionSessionRuntime(session, { ...makeApp(), login_config: { credential_ref: 'harness:' } }),
+    ).rejects.toThrow('k8s blip');
+
+    expect(sessionRepo.update).toHaveBeenCalledWith('sess-np', expect.objectContaining({ state: 'FAILED' }));
+    expect(stateMachine.stopHarnessAppAfterFailure).toHaveBeenCalledWith(session);
   });
 
   it('forces allowAll=true on the reconcile-path allowlist sync for already-active sessions', async () => {
