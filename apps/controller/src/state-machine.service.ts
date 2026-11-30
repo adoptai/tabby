@@ -4,6 +4,7 @@ import { Repository, DataSource, IsNull, FindOneOptions } from 'typeorm';
 import {
   SessionState, HealthResultType, InterventionType,
   isValidSessionTransition, SESSION_TIMEOUTS, RETRY_MATRIX, BACKOFF_DEFAULTS,
+  isHarnessCredentialRef,
 } from '@browser-hitl/shared';
 import type { InputRequest } from '@browser-hitl/shared';
 import { SessionEntity } from './entities/session.entity';
@@ -100,7 +101,32 @@ export class StateMachineService {
       newState,
     );
 
+    if (newState === SessionState.FAILED) {
+      await this.stopHarnessAppAfterFailure(session);
+    }
+
     return true;
+  }
+
+  /**
+   * A `harness:` app signs in with a vault password and no one is watching, so
+   * a replacement session would only type the same password again (one attempt
+   * per ~11 min until the portal locks the account). Scale the app to 0 instead;
+   * the next `POST /credentials/request` stores the pair and scales it back to 1.
+   */
+  private async stopHarnessAppAfterFailure(session: SessionEntity): Promise<void> {
+    try {
+      const app = await this.appRepo.findOne({
+        where: { id: session.app_id, tenant_id: session.tenant_id },
+      });
+      if (!isHarnessCredentialRef((app?.login_config as { credential_ref?: unknown } | null)?.credential_ref)) {
+        return;
+      }
+      await this.appRepo.update(session.app_id, { desired_session_count: 0 });
+      this.logger.log(`Session ${session.id} FAILED on harness: app ${session.app_id} — scaled app to 0`);
+    } catch (error) {
+      this.logger.warn(`Failed to scale harness: app ${session.app_id} to 0: ${(error as Error).message}`);
+    }
   }
 
   /**
