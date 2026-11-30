@@ -674,4 +674,78 @@ describe('StateMachineService', () => {
       expect(sessionRepo.query).not.toHaveBeenCalled();
     });
   });
+
+  describe('FAILED on a harness: app scales the app to 0', () => {
+    function appRepoWith(credentialRef: string) {
+      return {
+        findOne: jest.fn().mockResolvedValue({
+          id: 'app-1',
+          name: 'Demo App',
+          login_config: { credential_ref: credentialRef },
+        }),
+        update: jest.fn().mockResolvedValue(undefined),
+      };
+    }
+
+    function loginTimedOutSession() {
+      return makeSession({
+        state: SessionState.LOGIN_IN_PROGRESS,
+        health_result_type: null,
+        last_login_at: new Date(Date.now() - SESSION_TIMEOUTS.LOGIN_IN_PROGRESS_TIMEOUT_MS - 1000),
+      });
+    }
+
+    it('on login timeout', async () => {
+      const appRepo = appRepoWith('harness:');
+      const { service } = buildService({ appRepo });
+
+      await service.evaluateSession(loginTimedOutSession());
+
+      expect(appRepo.update).toHaveBeenCalledWith('app-1', { desired_session_count: 0 });
+    });
+
+    it('on STARTING retry exhaustion', async () => {
+      const appRepo = appRepoWith('harness:');
+      const { service } = buildService({ appRepo });
+
+      await service.evaluateSession(makeSession({
+        state: SessionState.STARTING,
+        health_result_type: null,
+        retry_count: RETRY_MATRIX.STARTING.maxAttempts,
+      }));
+
+      expect(appRepo.update).toHaveBeenCalledWith('app-1', { desired_session_count: 0 });
+    });
+
+    it('leaves k8s:secret/ apps to start a replacement', async () => {
+      const appRepo = appRepoWith('k8s:secret/demo');
+      const { service } = buildService({ appRepo });
+
+      await service.evaluateSession(loginTimedOutSession());
+
+      expect(appRepo.update).not.toHaveBeenCalled();
+    });
+
+    it('does not scale down when the FAILED transition did not happen', async () => {
+      const sessionRepo = createMockSessionRepo();
+      sessionRepo.query.mockResolvedValue([[], 0]);
+      sessionRepo.findOne.mockResolvedValue(null);
+      const appRepo = appRepoWith('harness:');
+      const { service } = buildService({ sessionRepo, appRepo });
+
+      await service.evaluateSession(loginTimedOutSession());
+
+      expect(appRepo.update).not.toHaveBeenCalled();
+    });
+
+    it('still reports the transition when the scale-down write fails', async () => {
+      const appRepo = appRepoWith('harness:');
+      appRepo.update.mockRejectedValue(new Error('db down'));
+      const { service } = buildService({ appRepo });
+
+      await expect(
+        service.transition(loginTimedOutSession(), SessionState.FAILED),
+      ).resolves.toBe(true);
+    });
+  });
 });
