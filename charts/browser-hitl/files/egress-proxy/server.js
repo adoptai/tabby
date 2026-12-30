@@ -696,22 +696,11 @@ function proxyConnect(req, clientSocket, head) {
 
   let tunnelEstablished = false;
 
-  const upstreamSocket = net.connect(port, hostname, () => {
-    clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-    tunnelEstablished = true;
-    if (head && head.length > 0) {
-      upstreamSocket.write(head);
-    }
-    upstreamSocket.pipe(clientSocket);
-    clientSocket.pipe(upstreamSocket);
-  });
-
-  upstreamSocket.on('error', (err) => {
+  const failDirect = (reason) => {
     // Only surface the 502 before the tunnel is established — once piping starts,
     // writing HTTP bytes would corrupt the tunneled TLS stream.
     if (!tunnelEstablished && !clientSocket.destroyed) {
-      const reason = String(err?.message || 'upstream connect failed').replace(/[\r\n]/g, ' ');
-      // Log before responding (mirrors residential fail() at server.js:519) — a
+      // Log before responding (mirrors residential fail() above) — a
       // declined/failed CONNECT with no log is exactly the class of silent bug
       // that has cost this path debugging time before.
       log('direct CONNECT failed', { session_id: sessionId, target: `${hostname}:${port}`, reason });
@@ -727,7 +716,29 @@ function proxyConnect(req, clientSocket, head) {
         );
       } catch {}
     }
+    upstreamSocket.destroy();
     clientSocket.destroy();
+  };
+
+  const upstreamSocket = net.connect(port, hostname, () => {
+    upstreamSocket.setTimeout(0);
+    clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    tunnelEstablished = true;
+    if (head && head.length > 0) {
+      upstreamSocket.write(head);
+    }
+    upstreamSocket.pipe(clientSocket);
+    clientSocket.pipe(upstreamSocket);
+  });
+  upstreamSocket.setTimeout(UPSTREAM_CONNECT_TIMEOUT_MS);
+
+  upstreamSocket.on('timeout', () => {
+    failDirect('upstream connect timeout');
+  });
+
+  upstreamSocket.on('error', (err) => {
+    const reason = String(err?.message || 'upstream connect failed').replace(/[\r\n]/g, ' ');
+    failDirect(reason);
   });
 }
 
