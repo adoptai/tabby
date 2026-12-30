@@ -253,6 +253,49 @@ test('non-residential session dials the target directly (upstream untouched)', a
   assert.strictEqual(upstreamConnects, 0, 'upstream not used for a non-residential session');
 });
 
+test('direct CONNECT that stalls trips UPSTREAM_CONNECT_TIMEOUT_MS → 502', async () => {
+  const { EventEmitter } = require('node:events');
+  const origConnect = net.connect;
+  let configuredTimeout = null;
+  let destroyed = false;
+
+  net.connect = (port, host, cb) => {
+    if (host === 'blackhole.example' && port === 443) {
+      const fakeSocket = new EventEmitter();
+      let timer = null;
+      fakeSocket.setTimeout = (ms) => {
+        configuredTimeout = ms;
+        if (timer) clearTimeout(timer);
+        if (ms > 0) {
+          timer = setTimeout(() => fakeSocket.emit('timeout'), ms);
+        }
+      };
+      fakeSocket.destroy = () => {
+        destroyed = true;
+        if (timer) clearTimeout(timer);
+      };
+      return fakeSocket;
+    }
+    return origConnect.call(net, port, host, cb);
+  };
+
+  try {
+    server.sessionAllowlist.set(SESSION_ID, new Set(['blackhole.example']));
+    server.sessionResidential.set(SESSION_ID, false);
+
+    const res = await connectThroughProxy('blackhole.example', 443, { sendGet: false, timeoutMs: 3000 });
+
+    assert.strictEqual(res.status, 502, 'client gets 502 after direct connect timeout');
+    assert.match(res.body, /upstream connect timeout/);
+    assert.strictEqual(configuredTimeout, 400, 'uses UPSTREAM_CONNECT_TIMEOUT_MS');
+    assert.strictEqual(destroyed, true, 'stalled upstream socket destroyed');
+    assert.ok(!res.timedOut, 'proxy answered before the test timeout');
+    assert.strictEqual(upstreamConnects, 0, 'upstream proxy untouched for direct path');
+  } finally {
+    net.connect = origConnect;
+  }
+});
+
 // --- Pure routing-decision unit tests ---
 
 test('parseUpstreamProxy: empty → null, valid → parsed with decoded username template', () => {
